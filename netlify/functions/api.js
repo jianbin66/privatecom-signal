@@ -10,9 +10,13 @@
  *  pub:<id> / queue:<id> / freq:<id>
  * 轮询间隔由客户端定（建议 2 秒）。
  */
-const { getStore } = require('@netlify/blobs');
+const { getStore, connectLambda } = require('@netlify/blobs');
 
 const STORE = 'privatecom';
+
+function getStoreFor() {
+  return getStore(STORE);
+}
 
 function json(status, obj) {
   return {
@@ -35,7 +39,8 @@ async function pushTo(store, key, item) {
 }
 
 exports.handler = async (event) => {
-  const store = getStore(STORE);
+  // 接入 Netlify 运行时注入的 Blobs 上下文（siteID/token/deployID 来自 event）
+  try { connectLambda(event); } catch (_) { /* 非 Lambda 环境时忽略 */ }
   // 路径：/api/health、/api/register、/api/send、/api/poll（经 netlify.toml 重定向到本函数）
   const path = (event.path || '').replace(/^\/\.netlify\/functions\/api/, '').replace(/^\/api/, '') || '/';
   const method = event.httpMethod || 'GET';
@@ -43,6 +48,8 @@ exports.handler = async (event) => {
   if (path === '/health' || path === '/' ) {
     return json(200, { ok: true, service: 'privatecom-signal' });
   }
+
+  const store = getStoreFor();
 
   if (path === '/register' && method === 'POST') {
     const b = JSON.parse(event.body || '{}');
