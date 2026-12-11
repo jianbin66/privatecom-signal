@@ -5,8 +5,8 @@ plugins = []
 headers = []
 
 [build]
-publish = "/home/hatch/workspace/private-com-build/netlify-signal"
-publishOrigin = "ui"
+publish = "/home/hatch/workspace/private-com-build/netlify-signal/public"
+publishOrigin = "config"
 functions = "/home/hatch/workspace/private-com-build/netlify-signal/netlify/functions"
 
 [build.environment]
@@ -54,6 +54,18 @@ force = false
 [[redirects]]
 from = "/invite"
 to = "/.netlify/functions/api/invite"
+status = 200.0
+force = false
+
+[redirects.query]
+
+[redirects.conditions]
+
+[redirects.headers]
+
+[[redirects]]
+from = "/admin"
+to = "/admin/index.html"
 status = 200.0
 force = false
 

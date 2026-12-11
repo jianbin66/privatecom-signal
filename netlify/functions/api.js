@@ -121,6 +121,27 @@ exports.handler = async (event) => {
     return json(200, { ok: true, queued: true });
   }
 
+  // ---- 在线状态（v0.3）：seen:<id> 是每次轮询写的时间；10 秒内有轮询=在线，否则离线 ----
+  // 注意 Blobs 最终一致性：读到的 seen 可能比实际滞后几秒，App 侧连续 2 次离线报告才变红，防抖动。
+  // 在线只是“最近活跃”推断，不是实时心跳；本接口只返回在线/离线，不返回任何消息内容。
+  const PRESENCE_WINDOW_MS = 10000;
+  async function presenceFor(store, ids){
+    const out = {};
+    const uniq = [...new Set((ids || []).map((s) => String(s).trim()).filter(Boolean))].slice(0, 100);
+    const vals = await Promise.all(uniq.map((id) => store.get('seen:' + id)));
+    const now = Date.now();
+    for (let i = 0; i < uniq.length; i++){
+      const t = vals[i] ? Date.parse(vals[i]) : NaN;
+      out[uniq[i]] = (!isNaN(t) && now - t <= PRESENCE_WINDOW_MS) ? 'online' : 'offline';
+    }
+    return out;
+  }
+
+  if (path === '/presence' && method === 'GET') {
+    const ids = ((event.queryStringParameters || {}).ids || '').split(',');
+    return json(200, { ok: true, presence: await presenceFor(store, ids) });
+  }
+
   if (path === '/poll' && method === 'GET') {
     const id = (event.queryStringParameters || {}).id;
     if (!id) return json(400, { ok: false, error: 'missing id' });
@@ -153,7 +174,10 @@ exports.handler = async (event) => {
     await Promise.all(allKeys.map((k) => store.delete(k)));
     if (qLegacy.length) await store.delete('queue:' + id);
     if (frLegacy.length) await store.delete('freq:' + id);
-    return json(200, { ok: true, messages });
+    // v0.3：轮询回包顺带好友在线状态（调用方传 friends=<逗号分隔的好友ID>才带；不传不带，老客户端不受影响）
+    const friendsParam = ((event.queryStringParameters || {}).friends || '').trim();
+    const presence = friendsParam ? await presenceFor(store, friendsParam.split(',')) : undefined;
+    return json(200, { ok: true, messages, ...(presence ? { presence } : {}) });
   }
 
   // ---- 管理接口 /api/admin/*（只读元数据与统计，绝不返回消息内容）----
