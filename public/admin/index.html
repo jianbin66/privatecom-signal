@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>私人通信 · 管理后台</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0b0e14;color:#e6e9f0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh;padding:24px 16px}
+.w{max-width:960px;margin:0 auto}
+h1{font-size:20px;margin-bottom:6px}
+.nt{background:#141a26;border:1px solid #2a3348;border-left:4px solid #f5c518;border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.7;color:#d7dce8;margin-bottom:20px}
+.cd{background:#141a26;border:1px solid #232c3f;border-radius:10px;padding:20px;margin-bottom:16px}
+.cd h2{font-size:16px;margin-bottom:14px}
+input{width:100%;background:#0b0e14;border:1px solid #2a3348;color:#e6e9f0;border-radius:8px;padding:10px 12px;font-size:15px;margin-bottom:10px;outline:none}
+input:focus{border-color:#4d7cfe}
+button{background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:14px;cursor:pointer}
+button:hover{background:#3b7bff}
+button.ghost{background:#232c3f}
+button.dan{background:#a33327}
+button:disabled{opacity:.5;cursor:default}
+.er{color:#ff7a6e;font-size:13px;min-height:18px;margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 8px;border-bottom:1px solid #232c3f;text-align:left;white-space:nowrap}
+th{color:#8b94a7;font-weight:600}
+td.st-ok{color:#5ec98a}td.st-no{color:#ff7a6e}
+.tb{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
+.mut{color:#8b94a7;font-size:12px;margin-top:10px;line-height:1.6}
+.hid{display:none}
+@media(max-width:640px){table{font-size:12px}th,td{padding:7px 4px}}
+</style>
+</head>
+<body>
+<div class="w">
+  <h1>私人通信 · 管理后台</h1>
+  <div class="nt">消息端对端加密，服务器只有密文，管理员也看不到明文；本页只能看元数据与统计。</div>
+
+  <div class="cd hid" id="a1">
+    <h2>首次使用：设置管理密码</h2>
+    <input id="a2" type="password" placeholder="设置管理密码（至少 6 位）" autocomplete="new-password">
+    <input id="a3" type="password" placeholder="再输一次确认" autocomplete="new-password">
+    <button id="a4">设置并进入</button>
+    <div class="er" id="a5"></div>
+    <div class="mut">密码只以 SHA-256 存于服务器，忘记密码无法找回，只能由有服务器权限的人清除后重设。</div>
+  </div>
+
+  <div class="cd hid" id="b1">
+    <h2>管理员登录</h2>
+    <input id="b2" type="password" placeholder="输入管理密码" autocomplete="current-password">
+    <button id="b3">登录</button>
+    <div class="er" id="b4"></div>
+  </div>
+
+  <div class="cd hid" id="c1">
+    <div class="tb"><h2 style="margin:0">用户列表</h2><button class="ghost" id="c2">刷新</button></div>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>ID</th><th>注册时间</th><th>最后活跃</th><th>消息数</th><th>文件数</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="c3"></tbody>
+    </table>
+    </div>
+    <div class="mut">消息数 / 文件数为当前待收队列统计（对方已取走的消息不计入）；好友请求计入消息数。注册时间只对本次更新后新注册的用户有记录，老用户显示为空。</div>
+  </div>
+
+  <div class="cd hid" id="d1">
+    <div class="tb"><h2 style="margin:0">ID 库</h2><button class="ghost" id="d2">刷新</button></div>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>ID</th><th>注册时间</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="d3"></tbody>
+    </table>
+    </div>
+    <div class="mut">ID 只能是 1–6 位数字；删除即释放，该 ID 可再注册。老 ID（8 位等）重注册只认公钥是否一致，不受格式限制。</div>
+  </div>
+</div>
+<script>
+(function(){
+var _0x1='/ap'+'i/ad'+'min/';
+var _0x2='x-ad'+'min-to'+'ken';
+var _0x3=''; // 管理令牌（仅存内存，刷新页面需重新登录）
+function _0x4(u,o){o=o||{};o.headers=o.headers||{};if(_0x3)o.headers[_0x2]=_0x3;return fetch(u,o).then(function(r){return r.json().then(function(j){return{ s:r.status,j:j};});});}
+function _0x5(x){var d=document.getElementById(x);return d;}
+function _0x6(t){if(!t)return'—';try{var v=/^\d{10,}$/.test(t)?Number(t):t;return new Date(v).toLocaleString('zh-CN',{hour12:false});}catch(e){return t;}}
+function _0x7(m){var e=document.createElement('div');e.textContent=m;return e.innerHTML;}
+function _0x9(){
+  _0x4(_0x1+'ids').then(function(r){
+    if(r.s!==200)return;
+    var h='';
+    (r.j.ids||[]).forEach(function(u){
+      h+='<tr><td>'+_0x7(u.id)+'</td><td>'+_0x6(u.registered_at)+'</td><td class="'+(u.blocked?'st-no':'st-ok')+'">'+(u.blocked?'已停用':'正常')+'</td><td><button class="dan" data-a="de" data-i="'+_0x7(u.id)+'">删除/释放</button></td></tr>';
+    });
+    _0x5('d3').innerHTML=h||'<tr><td colspan="4" style="color:#8b94a7">暂无 ID</td></tr>';
+  });
+}
+function _0x8(){
+  _0x4(_0x1+'users').then(function(r){
+    if(r.s!==200){_0x5('c1').classList.add('hid');_0x5('d1').classList.add('hid');_0x5('b1').classList.remove('hid');_0x3='';return;}
+    var h='';
+    (r.j.users||[]).forEach(function(u){
+      h+='<tr><td>'+_0x7(u.id)+'</td><td>'+_0x6(u.registered_at)+'</td><td>'+_0x6(u.last_seen)+'</td><td>'+u.messages+'</td><td>'+u.files+'</td><td class="'+(u.blocked?'st-no':'st-ok')+'">'+(u.blocked?'已停用':'正常')+'</td><td>'
+        +(u.blocked?'<button class="ghost" data-a="en" data-i="'+_0x7(u.id)+'">启用</button>':'<button class="ghost" data-a="di" data-i="'+_0x7(u.id)+'">停用</button>')
+        +' <button class="dan" data-a="de" data-i="'+_0x7(u.id)+'">删除</button></td></tr>';
+    });
+    _0x5('c3').innerHTML=h||'<tr><td colspan="7" style="color:#8b94a7">暂无用户</td></tr>';
+  });
+}
+_0x5('c3').addEventListener('click',function(e){
+  var t=e.target;if(!t.dataset||!t.dataset.a)return;
+  var id=t.dataset.i,a=t.dataset.a;
+  if(a==='de'&&!confirm('确定删除用户 '+id+' 吗？将清除其公钥、待收消息、好友请求与封禁记录，该 ID 释放后可再注册，不可恢复。'))return;
+  t.disabled=true;
+  _0x4(_0x1+(a==='di'?'disable':a==='en'?'enable':'delete'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:id,token:_0x3})}).then(function(r){
+    if(r.s!==200){alert('操作失败：'+(r.j.error||r.s));}
+    _0x8();_0x9();
+  });
+});
+_0x5('d3').addEventListener('click',function(e){
+  var t=e.target;if(!t.dataset||!t.dataset.a)return;
+  var id=t.dataset.i;
+  if(!confirm('确定删除并释放 ID '+id+' 吗？该 ID 可再注册，不可恢复。'))return;
+  t.disabled=true;
+  _0x4(_0x1+'delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:id,token:_0x3})}).then(function(r){
+    if(r.s!==200){alert('操作失败：'+(r.j.error||r.s));}
+    _0x8();_0x9();
+  });
+});
+_0x5('d2').addEventListener('click',_0x9);
+_0x5('c2').addEventListener('click',_0x8);
+_0x5('b3').addEventListener('click',function(){
+  var p=_0x5('b2').value;
+  _0x4(_0x1+'login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p})}).then(function(r){
+    if(r.s!==200){_0x5('b4').textContent='密码错误';return;}
+    _0x3=r.j.token;_0x5('b1').classList.add('hid');_0x5('c1').classList.remove('hid');_0x5('d1').classList.remove('hid');_0x8();_0x9();
+  });
+});
+_0x5('b2').addEventListener('keydown',function(e){if(e.key==='Enter')_0x5('b3').click();});
+_0x5('a4').addEventListener('click',function(){
+  var p=_0x5('a2').value,q=_0x5('a3').value;
+  if(p.length<6){_0x5('a5').textContent='密码至少 6 位';return;}
+  if(p!==q){_0x5('a5').textContent='两次输入不一致';return;}
+  _0x4(_0x1+'setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:p})}).then(function(r){
+    if(r.s!==200){_0x5('a5').textContent='设置失败：'+(r.j.error||r.s);return;}
+    _0x5('a1').classList.add('hid');_0x5('b1').classList.remove('hid');_0x5('b4').textContent='密码已设置，请登录';
+  });
+});
+_0x4(_0x1+'status').then(function(r){
+  if(r.j&&r.j.setup){_0x5('b1').classList.remove('hid');}
+  else{_0x5('a1').classList.remove('hid');}
+});
+})();
+</script>
+</body>
+</html>

@@ -24,8 +24,32 @@
  *  强一致读不可用（运行时不提供 uncachedEdgeURL，consistency:'strong' 会抛错）。
  */
 const { getStore, connectLambda } = require('@netlify/blobs');
+const crypto = require('crypto');
 
 const STORE = 'privatecom';
+
+function sha256(s) {
+  return crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
+}
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a || ''), 'utf8');
+  const bb = Buffer.from(String(b || ''), 'utf8');
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+// 管理鉴权：令牌 = 管理密码的 SHA-256，与 Blobs 键 admin:pwd 比对
+async function adminAuthed(store, event) {
+  const stored = await store.get('admin:pwd');
+  if (!stored) return { ok: false, code: 'admin_not_setup' };
+  const headers = event.headers || {};
+  const q = (event.queryStringParameters || {}).token;
+  let bodyTok = '';
+  try { bodyTok = (JSON.parse(event.body || '{}') || {}).token || ''; } catch (_) { /* 非 JSON 体忽略 */ }
+  const tok = headers['x-admin-token'] || headers['X-Admin-Token'] || q || bodyTok;
+  if (!tok || !safeEqual(tok, stored)) return { ok: false, code: 'unauthorized' };
+  return { ok: true };
+}
 
 function getStoreFor() {
   return getStore(STORE);
@@ -65,7 +89,26 @@ exports.handler = async (event) => {
   if (path === '/register' && method === 'POST') {
     const b = JSON.parse(event.body || '{}');
     if (!b.id) return json(400, { ok: false, error: 'missing id' });
-    if (b.pub) await store.set('pub:' + b.id, String(b.pub));
+    if (await store.get('blocked:' + b.id)) return json(403, { ok: false, error: 'blocked' });
+    const id = String(b.id);
+    const pub = b.pub ? String(b.pub) : '';
+    const existingPub = await store.get('pub:' + id);
+    if (existingPub) {
+      // 已注册：只认公钥是否一致（老 ID 重注册不受格式限制）
+      if (pub && existingPub !== pub) return json(409, { ok: false, error: 'id_taken' });
+      // 同一设备重注册：补写 idreg:（没有才写），让老 ID 也进库
+      if (!(await store.get('idreg:' + id))) await store.set('idreg:' + id, new Date().toISOString());
+      if (pub) await store.set('pub:' + id, pub);
+      if (!(await store.get('reg:' + id))) await store.set('reg:' + id, new Date().toISOString());
+      return json(200, { ok: true });
+    }
+    // 新 ID：先校验格式（1–6 位数字），再查 idreg: 查重库
+    if (!/^\d{1,6}$/.test(id)) return json(400, { ok: false, error: 'invalid_id_format' });
+    if (await store.get('idreg:' + id)) return json(409, { ok: false, error: 'id_taken' });
+    // 通过：先写公钥，再写 idreg:（逐 ID 独立键，不用大列表读改写）
+    if (pub) await store.set('pub:' + id, pub);
+    await store.set('idreg:' + id, new Date().toISOString());
+    if (!(await store.get('reg:' + id))) await store.set('reg:' + id, new Date().toISOString());
     return json(200, { ok: true });
   }
 
@@ -81,6 +124,9 @@ exports.handler = async (event) => {
   if (path === '/poll' && method === 'GET') {
     const id = (event.queryStringParameters || {}).id;
     if (!id) return json(400, { ok: false, error: 'missing id' });
+    if (await store.get('blocked:' + id)) return json(403, { ok: false, error: 'blocked' });
+    // 最后活跃（管理页用；不影响轮询结果）
+    await store.set('seen:' + id, new Date().toISOString());
     // 好友请求与消息分开列，键自带时间戳，字典序即时间序
     const [fList, qList] = await Promise.all([
       store.list({ prefix: 'f:' + id + ':' }),
@@ -108,6 +154,127 @@ exports.handler = async (event) => {
     if (qLegacy.length) await store.delete('queue:' + id);
     if (frLegacy.length) await store.delete('freq:' + id);
     return json(200, { ok: true, messages });
+  }
+
+  // ---- 管理接口 /api/admin/*（只读元数据与统计，绝不返回消息内容）----
+  if (path === '/admin/status' && method === 'GET') {
+    return json(200, { ok: true, setup: !!(await store.get('admin:pwd')) });
+  }
+
+  if (path === '/admin/setup' && method === 'POST') {
+    const b = JSON.parse(event.body || '{}');
+    if (await store.get('admin:pwd')) return json(409, { ok: false, error: 'already_setup' });
+    if (!b.password || String(b.password).length < 6) return json(400, { ok: false, error: 'password_too_short' });
+    await store.set('admin:pwd', sha256(b.password));
+    return json(200, { ok: true });
+  }
+
+  if (path === '/admin/login' && method === 'POST') {
+    const b = JSON.parse(event.body || '{}');
+    const stored = await store.get('admin:pwd');
+    if (!stored) return json(401, { ok: false, error: 'admin_not_setup' });
+    if (!b.password || !safeEqual(sha256(b.password), stored)) return json(401, { ok: false, error: 'bad_password' });
+    return json(200, { ok: true, token: stored });
+  }
+
+  // 改密码（需已登录的令牌；管理页登录后可用；交接时改用自己的密码）
+  if (path === '/admin/change-password' && method === 'POST') {
+    const auth = await adminAuthed(store, event);
+    if (!auth.ok) return json(401, { ok: false, error: auth.code });
+    const b = JSON.parse(event.body || '{}');
+    if (!b.password || String(b.password).length < 6) return json(400, { ok: false, error: 'password_too_short' });
+    await store.set('admin:pwd', sha256(b.password));
+    return json(200, { ok: true });
+  }
+
+  // ID 库：idreg: 与 pub: 两个前缀的并集（防老 ID 漏进库），只返回元数据
+  if (path === '/admin/ids' && method === 'GET') {
+    const auth = await adminAuthed(store, event);
+    if (!auth.ok) return json(401, { ok: false, error: auth.code });
+    const [pubList, regList] = await Promise.all([
+      store.list({ prefix: 'pub:' }),
+      store.list({ prefix: 'idreg:' }),
+    ]);
+    const idSet = new Set([
+      ...(pubList.blobs || []).map((x) => x.key.slice(4)),
+      ...(regList.blobs || []).map((x) => x.key.slice(6)),
+    ]);
+    const rows = await Promise.all([...idSet].sort().map(async (id) => {
+      const [regAt, regLegacy, blocked] = await Promise.all([
+        store.get('idreg:' + id),
+        store.get('reg:' + id),
+        store.get('blocked:' + id),
+      ]);
+      return { id, registered_at: regAt || regLegacy || null, blocked: !!blocked };
+    }));
+    return json(200, { ok: true, ids: rows });
+  }
+
+  // 清除管理密码（需当前令牌），恢复首次设置状态
+  if (path === '/admin/reset' && method === 'POST') {
+    const auth = await adminAuthed(store, event);
+    if (!auth.ok) return json(401, { ok: false, error: auth.code });
+    await store.delete('admin:pwd');
+    return json(200, { ok: true });
+  }
+
+  if (path === '/admin/users' && method === 'GET') {
+    const auth = await adminAuthed(store, event);
+    if (!auth.ok) return json(401, { ok: false, error: auth.code });
+    const [pubList, regList] = await Promise.all([
+      store.list({ prefix: 'pub:' }),
+      store.list({ prefix: 'idreg:' }),
+    ]);
+    const ids = [...new Set([
+      ...(pubList.blobs || []).map((x) => x.key.slice(4)),
+      ...(regList.blobs || []).map((x) => x.key.slice(6)),
+    ])].sort();
+    const users = await Promise.all(ids.map(async (id) => {
+      const [reg, seen, blocked, qList, fList] = await Promise.all([
+        store.get('reg:' + id),
+        store.get('seen:' + id),
+        store.get('blocked:' + id),
+        store.list({ prefix: 'q:' + id + ':' }),
+        store.list({ prefix: 'f:' + id + ':' }),
+      ]);
+      // 只数待收队列的键：消息数/文件数是元数据统计，不返回任何内容
+      const qKeys = (qList.blobs || []).map((x) => x.key);
+      const qVals = await Promise.all(qKeys.map((k) => store.get(k)));
+      let messages = 0, files = 0;
+      for (const v of qVals) {
+        if (!v) continue;
+        try {
+          const m = JSON.parse(v);
+          if (m.type === 'file_chunk') continue; // 分块不单计，只计文件本身
+          if (m.type === 'file_meta') files++;
+          else messages++;
+        } catch (_) { messages++; }
+      }
+      messages += (fList.blobs || []).length; // 待收好友请求计入消息数
+      return { id, registered_at: reg || null, last_seen: seen || null, messages, files, blocked: !!blocked };
+    }));
+    return json(200, { ok: true, users });
+  }
+
+  if ((path === '/admin/disable' || path === '/admin/enable' || path === '/admin/delete') && method === 'POST') {
+    const auth = await adminAuthed(store, event);
+    if (!auth.ok) return json(401, { ok: false, error: auth.code });
+    const b = JSON.parse(event.body || '{}');
+    if (!b.id) return json(400, { ok: false, error: 'missing id' });
+    if (path === '/admin/disable') {
+      await store.set('blocked:' + b.id, '1');
+    } else if (path === '/admin/enable') {
+      await store.delete('blocked:' + b.id);
+    } else {
+      const [qList, fList] = await Promise.all([
+        store.list({ prefix: 'q:' + b.id + ':' }),
+        store.list({ prefix: 'f:' + b.id + ':' }),
+      ]);
+      const keys = [...(qList.blobs || []), ...(fList.blobs || [])].map((x) => x.key);
+      await Promise.all(keys.map((k) => store.delete(k)));
+      await Promise.all(['pub:', 'reg:', 'seen:', 'blocked:', 'idreg:', 'queue:', 'freq:'].map((p) => store.delete(p + b.id)));
+    }
+    return json(200, { ok: true });
   }
 
   if (path === '/invite') {
